@@ -19,7 +19,6 @@ try {
 const app = express();
 const port = process.env.PORT || 3000;
 
-// Meta docs use VERIFY_TOKEN; HACS naming uses WHATSAPP_VERIFY_TOKEN
 const verifyToken = process.env.VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || "";
 
 // Cloud API outbound (optional for pure dump bot)
@@ -30,11 +29,7 @@ const apiVersion = apiVersionRaw.startsWith("v") ? apiVersionRaw : `v${apiVersio
 
 // Optional signature verification (recommended)
 const appSecret = process.env.WHATSAPP_APP_SECRET || "";
-// Optional forward to HACS API (recommended).
-//
-// NOTE: we do NOT default this to any URL to avoid accidentally forwarding PHI to the wrong place.
-// Set HACS_WEBHOOK_FORWARD_URL in Render env to enable forwarding, e.g.
-//   https://<your-hacs-api>.onrender.com/webhooks/whatsapp
+// No default destination: forward only to an explicitly configured URL.
 const forwardUrl = (process.env.HACS_WEBHOOK_FORWARD_URL || "").trim();
 
 function digitsOnly(v) {
@@ -79,7 +74,7 @@ async function sendWhatsAppText(to, body) {
   return json;
 }
 
-async function forwardToHacsWebhook(rawBody, signatureHeader) {
+async function forwardWebhook(rawBody, signatureHeader) {
   const url = String(forwardUrl || "").trim();
   if (!url) return { ok: false, error: "forward_url_missing" };
   try {
@@ -163,20 +158,17 @@ async function handleWebhook(req, res) {
   const msgs = extractInboundTextMessages(req.body || {});
   res.status(200).end();
 
-  // Option B: forward webhook payload to hacs-api.
-  //
-  // We forward the raw bytes + signature header so HACS can re-verify end-to-end.
-  // This is safe even for non-message callbacks; HACS will ignore what it doesn't need.
+  // Forward the original bytes and signature so the receiver can verify them.
   if (forwardUrl) {
     const sigHeader = req.get("X-Hub-Signature-256") || "";
-    forwardToHacsWebhook(rawBody, sigHeader).then((out) => {
+    forwardWebhook(rawBody, sigHeader).then((out) => {
       if (out?.ok) console.log(`[forward] ok url=${forwardUrl} status=${out.status}`);
       else console.log(`[forward] failed url=${forwardUrl} error=${out?.error}`);
     });
   }
 
   // Default behavior:
-  // - if forwarding is enabled -> do NOT echo (avoid double replies: echo + HACS agent)
+  // - if forwarding is enabled -> do NOT echo (avoid duplicate replies)
   // - otherwise -> echo is enabled unless WHATSAPP_ECHO_REPLY=0
   const echoEnv = process.env.WHATSAPP_ECHO_REPLY;
   const echoEnabled =
@@ -202,5 +194,4 @@ app.get("/healthz", (_req, res) => res.json({ ok: true }));
 app.listen(port, () => {
   console.log(`\nListening on port ${port}\n`);
 });
-
 
